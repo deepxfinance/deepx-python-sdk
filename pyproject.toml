@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deepx-python-sdk"
-version = "0.2.8.post1"
+version = "0.2.9"
 description = "The DeepX Python SDK provides access to DeepX."
 readme = { text = "The [DeepX Python SDK](https://github.com/deepxfinance/deepx-python-sdk) provides access to DeepX.", content-type = "text/markdown" }
 license = "MIT AND Apache-2.0"
