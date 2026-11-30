@@ -469,7 +469,16 @@ status history uses `interval` and a maximum `limit` of 500; its unsupported
 `time_frame`, `market_id`, and `sort` arguments raise `ValueError`.
 
 `subaccount_liquidations(liquidation_type=...)` sends the backend's `liqType`
-filter. Current backend order-history endpoints do not accept `status` filters.
+filter. Order history accepts `status` as a list or comma-separated string and
+normalizes values to uppercase. Use
+`status=["CANCELED", "SYSTEM_CANCELED", "CANCELED_UNKNOWN"]` to include all
+cancellations: `CANCELED_UNKNOWN` records have `cancelReason: null` and are
+omitted when that status is not requested.
+
+Perpetual position history may return closed positions without verified
+execution evidence. `qty`, `entryPrice`, `closePrice`, and `totalFee` are always
+present but can be `null`; treat those fields as unverified rather than zero.
+
 To reconcile an existing REST transaction without resubmitting, use
 `api.v1.chain_tx.status(tx_hash=...)`. This reports the backend's outcome; an
 HTTP success or pending confirmation alone is not proof of order execution.
@@ -1277,6 +1286,10 @@ Run this block inside an async function. The `v1_sub_account_portfolio(...)` hel
 
 Portfolio `data` may be an array for an initial snapshot or an object for an incremental update. The SDK preserves both shapes and the transfer-limit fields unchanged.
 
+Ticker pushes on `spot@ticker` and `perp@ticker` expose `baseVolume24h`,
+`quoteVolume24h`, and `tradeCount24h`. Read `quoteVolume24h` for volume in the
+quote asset; the old `volume24h` field is no longer sent.
+
 Notes:
 
 - Client messages use `method` with optional `id`, `params`, or `request`.
@@ -1284,6 +1297,10 @@ Notes:
 - Use `headers={"Authorization": "Bearer <API_KEY>"}` when your WS requires auth.
 - Server subscription acks use channel `subscriptionResponse`.
 - Server errors use channel `error`.
+- `account@portfolio` may send `channel: "subscriptionStatus"` with
+  `data.status: "WAITING_FOR_VALUATION"` while valuation is temporarily
+  unavailable. The subscription stays active; keep reading until the next full
+  snapshot and do not treat this frame as an error.
 - Server may send `{"method": "ping"}`; reply with `{"method": "pong"}`.
 
 ### WebSocket subscription catalog (v1)

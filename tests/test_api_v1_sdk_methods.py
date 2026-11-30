@@ -146,6 +146,7 @@ def _patch_request(monkeypatch: pytest.MonkeyPatch, api: dx.ApiClient) -> dict[s
                 address="0xsub",
                 symbol="ETH-USDC",
                 side="buy",
+                status=["CANCELED", "SYSTEM_CANCELED", "CANCELED_UNKNOWN"],
                 cursor="page-9",
                 limit=10,
             ),
@@ -153,6 +154,7 @@ def _patch_request(monkeypatch: pytest.MonkeyPatch, api: dx.ApiClient) -> dict[s
             {
                 "symbol": "ETH-USDC",
                 "side": "Buy",
+                "status": "CANCELED,SYSTEM_CANCELED,CANCELED_UNKNOWN",
                 "cursor": "page-9",
                 "limit": 10,
             },
@@ -197,10 +199,16 @@ def _patch_request(monkeypatch: pytest.MonkeyPatch, api: dx.ApiClient) -> dict[s
                 address="0xsub",
                 symbol="ETH/USDC",
                 side="buy",
+                status="canceled,system_canceled",
                 limit=20,
             ),
             "/v1/account/subaccounts/0xsub/spot/orders",
-            {"symbol": "ETH/USDC", "side": "Buy", "limit": 20},
+            {
+                "symbol": "ETH/USDC",
+                "side": "Buy",
+                "status": "CANCELED,SYSTEM_CANCELED",
+                "limit": 20,
+            },
         ),
         (
             lambda api: api.v1.account.subaccount_spot_open_orders(
@@ -779,6 +787,43 @@ def test_api_v1_ws_message_parser_and_session_recv_message() -> None:
         asyncio.run(WsSession(InvalidJsonWs()).recv_json())
 
 
+def test_ws_v180_ticker_and_portfolio_status_frames() -> None:
+    ticker_payload = {
+        "channel": "perp@ticker",
+        "data": {
+            "symbol": "ETH-USDC",
+            "lastPrice": "2200.50",
+            "priceChange1h": "0.001",
+            "priceChange24h": "0.023",
+            "baseVolume24h": "189.25",
+            "quoteVolume24h": "382948.00",
+            "tradeCount24h": 6086,
+            "time": 1_700_000_000_000,
+        },
+    }
+    ticker = parse_ws_message(ticker_payload)
+    assert ticker.channel == "perp@ticker"
+    assert ticker.data == ticker_payload["data"]
+    assert "volume24h" not in ticker.data
+
+    status = parse_ws_message(
+        {
+            "channel": "subscriptionStatus",
+            "data": {
+                "channel": "account@portfolio",
+                "subaccount": "0xsub",
+                "status": "WAITING_FOR_VALUATION",
+                "time": 1_700_000_000_000,
+                "lastValidTime": 1_699_999_000_000,
+            },
+        }
+    )
+    assert status.channel == "subscriptionStatus"
+    assert status.error is None
+    assert status.data["status"] == "WAITING_FOR_VALUATION"
+    assert status.data["channel"] == "account@portfolio"
+
+
 def test_ws_client_connect_and_session_helpers(monkeypatch: pytest.MonkeyPatch) -> None:
     import deepx_sdk.ws_client as ws_mod
 
@@ -848,6 +893,35 @@ def test_ws_client_connect_and_session_helpers(monkeypatch: pytest.MonkeyPatch) 
     assert ws_mod._to_ws_url("ws://x") == "ws://x"
     assert ws_mod._to_ws_url("http://x") == "ws://x"
     assert ws_mod._to_ws_url("x") == "ws://x"
+
+
+def test_order_history_status_filter_normalization_and_validation() -> None:
+    api = dx.ApiClient(base_url="http://127.0.0.1:8080")
+    captured: list[dict[str, Any] | None] = []
+
+    def fake_request(
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        captured.append(params)
+        return {"ok": True}
+
+    api.request = fake_request  # type: ignore[method-assign]
+
+    api.v1.account.subaccount_perp_orders(
+        address="0xsub", status=["canceled", "SYSTEM_CANCELED"]
+    )
+    assert captured[-1] == {"status": "CANCELED,SYSTEM_CANCELED"}
+
+    api.v1.account.subaccount_spot_orders(address="0xsub", status=[])
+    assert captured[-1] == {}
+
+    for invalid in ["REJECTED", "open,", ["FILLED", "EXPIRED"]]:
+        with pytest.raises(ValueError, match="status must contain only"):
+            api.v1.account.subaccount_perp_orders(address="0xsub", status=invalid)
 
 
 def test_ws_unsubscribe_helper_mirrors() -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any, Optional
@@ -17,6 +18,14 @@ from ._abi import (
 
 _VALID_SORT = {"ASC", "DESC"}
 _VALID_ORDER_SIDE = {"BUY": "Buy", "SELL": "Sell"}
+_VALID_ORDER_STATUS = {
+    "OPEN",
+    "PARTIALLY_FILLED",
+    "FILLED",
+    "CANCELED",
+    "SYSTEM_CANCELED",
+    "CANCELED_UNKNOWN",
+}
 
 
 def _validate_int_limit(name: str, limit: Optional[int], min_val: int, max_val: int) -> None:
@@ -216,6 +225,22 @@ def _normalize_order_side(order_side: str) -> str:
     return _VALID_ORDER_SIDE[key]
 
 
+def _normalize_order_status(status: str | Sequence[str] | None) -> str | None:
+    if status is None:
+        return None
+    values = status.split(",") if isinstance(status, str) else status
+    normalized: list[str] = []
+    for value in values:
+        key = str(value).strip().upper()
+        if key not in _VALID_ORDER_STATUS:
+            raise ValueError(
+                "status must contain only OPEN, PARTIALLY_FILLED, FILLED, "
+                "CANCELED, SYSTEM_CANCELED, or CANCELED_UNKNOWN"
+            )
+        normalized.append(key)
+    return ",".join(normalized) or None
+
+
 @dataclass
 class V1Client:
     _client: ApiClient
@@ -404,6 +429,7 @@ class AccountV1Client:
         address: str,
         symbol: Optional[str] = None,
         side: Optional[str] = None,
+        status: Optional[str | Sequence[str]] = None,
         limit: Optional[int] = None,
         from_id: Optional[int] = None,
         cursor: Optional[str] = None,
@@ -422,6 +448,7 @@ class AccountV1Client:
             {
                 "symbol": symbol,
                 "side": side,
+                "status": _normalize_order_status(status),
                 "limit": limit,
                 "cursor": cursor,
                 "start_time": start_time,
@@ -516,6 +543,7 @@ class AccountV1Client:
         address: str,
         symbol: Optional[str] = None,
         side: Optional[str] = None,
+        status: Optional[str | Sequence[str]] = None,
         limit: Optional[int] = None,
         from_id: Optional[int] = None,
         cursor: Optional[str] = None,
@@ -534,6 +562,7 @@ class AccountV1Client:
             {
                 "symbol": symbol,
                 "side": side,
+                "status": _normalize_order_status(status),
                 "limit": limit,
                 "cursor": cursor,
                 "start_time": start_time,
