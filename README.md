@@ -462,11 +462,15 @@ backend's 503 error; the SDK does not substitute zero values. Statistics accept
 no query parameters. `AsyncApiClient` uses the same methods with `await`.
 
 History endpoints that support pagination accept a **string** `cursor`: pass the
-previous response's `nextCursor` unchanged. Integer cursors and `from_id`
-parameters raise `ValueError`. Order/trade history, position history, and OI
-history reject `sort`; funding-payment history also rejects `cursor`. Borrowing
-status history uses `interval` and a maximum `limit` of 500; its unsupported
-`time_frame`, `market_id`, and `sort` arguments raise `ValueError`.
+previous response's `nextCursor` unchanged, including for perpetual position
+history. The backend binds each cursor to the other query filters, so keep
+`symbol`, `startTime`, and `endTime` identical on every page; a changed filter,
+a cluster switch, or an expired cursor is rejected with code `10013` (HTTP 409 or
+428) and pagination must restart from the first page. Integer cursors and
+`from_id` parameters raise `ValueError`. Order/trade history, position history,
+and OI history reject `sort`; funding-payment history also rejects `cursor`.
+Borrowing status history uses `interval` and a maximum `limit` of 500; its
+unsupported `time_frame`, `market_id`, and `sort` arguments raise `ValueError`.
 
 `subaccount_liquidations(liquidation_type=...)` sends the backend's `liqType`
 filter. Order history accepts `status` as a list or comma-separated string and

@@ -401,6 +401,7 @@ class AccountV1Client:
         address: str,
         symbol: Optional[str] = None,
         limit: Optional[int] = None,
+        cursor: Optional[str] = None,
         start_time: Optional[int] = None,
         end_time: Optional[int] = None,
         sort: Optional[str] = None,
@@ -409,10 +410,12 @@ class AccountV1Client:
         _validate_int_limit("limit", limit, 1, 500)
         _reject_removed_params(sort=sort)
         _validate_start_end(start_time, end_time)
+        _validate_cursor(cursor)
         params = _clean_params(
             {
                 "symbol": symbol,
                 "limit": limit,
+                "cursor": cursor,
                 "start_time": start_time,
                 "end_time": end_time,
             }

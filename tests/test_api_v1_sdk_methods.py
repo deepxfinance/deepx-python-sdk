@@ -130,6 +130,7 @@ def _patch_request(monkeypatch: pytest.MonkeyPatch, api: dx.ApiClient) -> dict[s
                 address="0xsub",
                 symbol="ETH-USDC",
                 limit=10,
+                cursor="page-9",
                 start_time=100,
                 end_time=200,
             ),
@@ -137,6 +138,7 @@ def _patch_request(monkeypatch: pytest.MonkeyPatch, api: dx.ApiClient) -> dict[s
             {
                 "symbol": "ETH-USDC",
                 "limit": 10,
+                "cursor": "page-9",
                 "startTime": 100,
                 "endTime": 200,
             },
@@ -922,6 +924,64 @@ def test_order_history_status_filter_normalization_and_validation() -> None:
     for invalid in ["REJECTED", "open,", ["FILLED", "EXPIRED"]]:
         with pytest.raises(ValueError, match="status must contain only"):
             api.v1.account.subaccount_perp_orders(address="0xsub", status=invalid)
+
+
+def test_perp_positions_history_cursor_pagination_two_pages() -> None:
+    # Opaque backend cursor: URL-safe base64 without padding, must pass through unchanged.
+    next_cursor = "eyJkeGMiOjF9-Q_X-9w"
+    pages = [
+        {"items": [{"id": "pos-2"}], "nextCursor": next_cursor, "hasNext": True},
+        {"items": [{"id": "pos-1"}], "nextCursor": None, "hasNext": False},
+    ]
+    calls: list[dict[str, Any] | None] = []
+
+    api = dx.ApiClient(base_url="http://127.0.0.1:8080")
+
+    def fake_request(
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        assert method == "GET"
+        assert path == "/v1/account/subaccounts/0xsub/perp/positions/history"
+        calls.append(params)
+        return pages[len(calls) - 1]
+
+    api.request = fake_request  # type: ignore[method-assign]
+    history = api.v1.account.subaccount_perp_positions_history
+    filters: dict[str, Any] = {
+        "address": "0xsub",
+        "symbol": "ETH-USDC",
+        "limit": 1,
+        "start_time": 100,
+        "end_time": 200,
+    }
+
+    first = history(**filters)
+    assert calls[0] == {
+        "symbol": "ETH-USDC",
+        "limit": 1,
+        "startTime": 100,
+        "endTime": 200,
+    }
+    assert first["hasNext"] is True
+    assert first["nextCursor"] == next_cursor
+
+    second = history(**filters, cursor=first["nextCursor"])
+    assert calls[1] == {
+        "symbol": "ETH-USDC",
+        "limit": 1,
+        "cursor": next_cursor,
+        "startTime": 100,
+        "endTime": 200,
+    }
+    assert second == pages[1]
+
+    with pytest.raises(ValueError, match="cursor must be a non-empty string"):
+        history(**filters, cursor="")
+    assert len(calls) == 2
 
 
 def test_ws_unsubscribe_helper_mirrors() -> None:
