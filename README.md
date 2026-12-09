@@ -1058,7 +1058,7 @@ claim_id = res["claim"]["id"]                                # raw object; statu
 final = api.v1.account.wait_quota_claim(claim_id=claim_id, timeout_s=120)  # polls to confirmed
 ```
 
-`idempotency_key` makes retries safe (same key → same claim; one active claim per wallet). The on-chain view of the same quota is `chain.system.system_account(address).quota` (0 = not activated, 2\*\*32-1 = frozen).
+`idempotency_key` makes retries safe (same key → same claim; one active claim per wallet). With `AsyncApiClient`, `await api.v1.account.wait_quota_claim(...)`: each poll is awaited and the delay between polls yields to the event loop, so other tasks keep running while the claim is pending. The on-chain view of the same quota is `chain.system.system_account(address).quota` (0 = not activated, 2\*\*32-1 = frozen).
 
 Quota can also be **bought** directly on-chain (`Lending.buy_quota`): cost is `QuoteAmountPerQuota × quota` in USDC (currently 500 base units = 0.0005 USDC per quota). Paid from the signer's wallet by default, or from a subaccount's spot balance via `from_subaccount`. Note the extrinsic itself costs 1 quota, so buying N quota nets N−1.
 

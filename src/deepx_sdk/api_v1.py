@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import time
 import uuid
@@ -239,6 +241,18 @@ def _normalize_order_status(status: str | Sequence[str] | None) -> str | None:
             )
         normalized.append(key)
     return ",".join(normalized) or None
+
+
+def _quota_claim_status(result: Any, last_status: str) -> str:
+    claim = result.get("data") if isinstance(result, dict) else None
+    claim = claim or {}
+    return str(claim.get("status", "")).lower() or last_status
+
+
+def _quota_claim_error(result: Any, claim_id: int) -> RuntimeError:
+    claim = result.get("data") if isinstance(result, dict) else None
+    claim = claim or {}
+    return RuntimeError(f"quota claim {claim_id} failed: {claim.get('lastError')}")
 
 
 @dataclass
@@ -890,7 +904,13 @@ class AccountV1Client:
 
         Transient REST errors (rate limits, 5xx) are retried until the
         deadline; only a terminal claim status or the timeout stops the loop.
+        With `AsyncApiClient` this returns a coroutine: `await` it, and the
+        event loop stays free between polls.
         """
+        if inspect.iscoroutinefunction(self._client.request):
+            return self._wait_quota_claim_async(
+                claim_id=claim_id, timeout_s=timeout_s, interval_s=interval_s
+            )
         from ._errors import RESTError, RPCError
 
         deadline = time.monotonic() + timeout_s
@@ -900,22 +920,47 @@ class AccountV1Client:
                 result = self.quota_claim(claim_id=claim_id)
             except (RESTError, RPCError):
                 result = None
-            claim = result.get("data") if isinstance(result, dict) else None
-            claim = claim or {}
-            status = str(claim.get("status", "")).lower() or last_status
+            status = _quota_claim_status(result, last_status)
             last_status = status
             if status == "confirmed":
                 return result
             if status == "failed":
-                raise RuntimeError(
-                    f"quota claim {claim_id} failed: {claim.get('lastError')}"
-                )
+                raise _quota_claim_error(result, claim_id)
             if time.monotonic() >= deadline:
                 raise TimeoutError(
                     f"quota claim {claim_id} not confirmed within {timeout_s}s "
                     f"(last status: {last_status})"
                 )
             time.sleep(interval_s)
+
+    async def _wait_quota_claim_async(
+        self,
+        *,
+        claim_id: int,
+        timeout_s: float,
+        interval_s: float,
+    ) -> Any:
+        from ._errors import RESTError, RPCError
+
+        deadline = time.monotonic() + timeout_s
+        last_status = "unknown"
+        while True:
+            try:
+                result = await self.quota_claim(claim_id=claim_id)
+            except (RESTError, RPCError):
+                result = None
+            status = _quota_claim_status(result, last_status)
+            last_status = status
+            if status == "confirmed":
+                return result
+            if status == "failed":
+                raise _quota_claim_error(result, claim_id)
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"quota claim {claim_id} not confirmed within {timeout_s}s "
+                    f"(last status: {last_status})"
+                )
+            await asyncio.sleep(interval_s)
 
 
 @dataclass

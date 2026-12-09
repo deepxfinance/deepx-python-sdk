@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 import deepx_sdk as dx
+from deepx_sdk._errors import RESTError
 from deepx_sdk._network import DEFAULT_NET, network_config
 from deepx_sdk.ws_client import (
     WsClient,
@@ -1889,3 +1890,87 @@ def test_api_v1_account_wait_quota_claim(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     with pytest.raises(TimeoutError, match="not confirmed"):
         api.v1.account.wait_quota_claim(claim_id=1, timeout_s=0, interval_s=0)
+
+
+def test_api_v1_account_wait_quota_claim_async_does_not_block_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = dx.AsyncApiClient(base_url="http://127.0.0.1:8080")
+    states = iter([
+        {"data": {"status": "pending"}},
+        {"data": {"status": "confirmed", "txHash": "0xabc"}},
+    ])
+    requests: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    # AsyncApiClient.request delegates to the base transport in a thread, so
+    # patching the base method receives the client instance first.
+    def fake_request(
+        client: dx.ApiClient,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        requests.append((method, path, params))
+        return next(states)
+
+    monkeypatch.setattr(dx.ApiClient, "request", fake_request)
+
+    async def run() -> tuple[Any, bool]:
+        tick = asyncio.Event()
+        asyncio.get_running_loop().call_later(0.01, tick.set)
+        result = await api.v1.account.wait_quota_claim(
+            claim_id=1, timeout_s=0.5, interval_s=0.05
+        )
+        return result, tick.is_set()
+
+    result, ticked = asyncio.run(run())
+    assert result == {"data": {"status": "confirmed", "txHash": "0xabc"}}
+    assert ticked
+    assert requests == [
+        ("GET", "/internal/v1/account/quota/claim", {"id": 1}),
+        ("GET", "/internal/v1/account/quota/claim", {"id": 1}),
+    ]
+
+
+def test_api_v1_account_wait_quota_claim_async_reports_failure_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = dx.AsyncApiClient(base_url="http://127.0.0.1:8080")
+
+    async def failed(*, claim_id: int) -> dict[str, Any]:
+        return {"data": {"status": "failed", "lastError": "boom"}}
+
+    monkeypatch.setattr(api.v1.account, "quota_claim", failed)
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(api.v1.account.wait_quota_claim(claim_id=1, interval_s=0))
+
+    async def pending(*, claim_id: int) -> dict[str, Any]:
+        return {"data": {"status": "pending"}}
+
+    monkeypatch.setattr(api.v1.account, "quota_claim", pending)
+    with pytest.raises(TimeoutError, match=r"not confirmed within 0s .*last status: pending"):
+        asyncio.run(api.v1.account.wait_quota_claim(claim_id=1, timeout_s=0, interval_s=0))
+
+
+def test_api_v1_account_wait_quota_claim_async_retries_transient_rest_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = dx.AsyncApiClient(base_url="http://127.0.0.1:8080")
+    responses = iter([RESTError(503, "upstream unavailable"), {"data": {"status": "confirmed"}}])
+    calls = 0
+
+    def fake_request(client: dx.ApiClient, method: str, path: str, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        response = next(responses)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(dx.ApiClient, "request", fake_request)
+    result = asyncio.run(api.v1.account.wait_quota_claim(claim_id=1, interval_s=0))
+    assert result == {"data": {"status": "confirmed"}}
+    assert calls == 2
