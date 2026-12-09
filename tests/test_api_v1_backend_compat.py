@@ -83,8 +83,8 @@ def test_async_stats_preserves_snapshot_and_precision(monkeypatch):
         ("subaccount_spot_orders", {"sort": "DESC"}, "sort"),
         ("subaccount_spot_trades", {"from_id": 1}, "from_id"),
         ("subaccount_balance_changes", {"from_id": 1}, "from_id"),
-        ("subaccount_perp_funding_payments", {"cursor": "token"}, "cursor"),
         ("subaccount_perp_funding_payments", {"from_id": 1}, "from_id"),
+        ("subaccount_perp_funding_payments", {"sort": "ASC"}, "sort"),
     ],
 )
 def test_removed_account_parameters_fail_before_request(monkeypatch, method, kwargs, removed):

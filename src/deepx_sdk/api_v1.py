@@ -538,12 +538,14 @@ class AccountV1Client:
     ) -> Any:
         _require_value("address", address)
         _validate_int_limit("limit", limit, 1, 500)
-        _reject_removed_params(from_id=from_id, cursor=cursor, sort=sort)
+        _reject_removed_params(from_id=from_id, sort=sort)
         _validate_start_end(start_time, end_time)
+        _validate_cursor(cursor)
         params = _clean_params(
             {
                 "symbol": symbol,
                 "limit": limit,
+                "cursor": cursor,
                 "start_time": start_time,
                 "end_time": end_time,
             }

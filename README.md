@@ -468,7 +468,7 @@ history. The backend binds each cursor to the other query filters, so keep
 a cluster switch, or an expired cursor is rejected with code `10013` (HTTP 409 or
 428) and pagination must restart from the first page. Integer cursors and
 `from_id` parameters raise `ValueError`. Order/trade history, position history,
-and OI history reject `sort`; funding-payment history also rejects `cursor`.
+OI history, and funding-payment history reject `sort`.
 Borrowing status history uses `interval` and a maximum `limit` of 500; its
 unsupported `time_frame`, `market_id`, and `sort` arguments raise `ValueError`.
 

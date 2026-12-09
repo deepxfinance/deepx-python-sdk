@@ -985,6 +985,46 @@ def test_perp_positions_history_cursor_pagination_two_pages() -> None:
     assert len(calls) == 2
 
 
+def test_perp_funding_payments_cursor_pagination_two_pages() -> None:
+    next_cursor = "eyJkeGMiOjF9-Q_X-9w"
+    pages = [
+        {"items": [{"payment": "20.126948"}], "nextCursor": next_cursor, "hasNext": True},
+        {"items": [{"payment": "-0.102549"}], "nextCursor": None, "hasNext": False},
+    ]
+    calls: list[dict[str, Any] | None] = []
+
+    api = dx.ApiClient(base_url="http://127.0.0.1:8080")
+
+    def fake_request(
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        assert method == "GET"
+        assert path == "/v1/account/subaccounts/0xsub/perp/funding-payments"
+        calls.append(params)
+        return pages[len(calls) - 1]
+
+    api.request = fake_request  # type: ignore[method-assign]
+    payments = api.v1.account.subaccount_perp_funding_payments
+    filters: dict[str, Any] = {"address": "0xsub", "symbol": "ETH-USDC", "limit": 1}
+
+    first = payments(**filters)
+    assert calls[0] == {"symbol": "ETH-USDC", "limit": 1}
+    assert first["hasNext"] is True
+    assert first["nextCursor"] == next_cursor
+
+    second = payments(**filters, cursor=first["nextCursor"])
+    assert calls[1] == {"symbol": "ETH-USDC", "limit": 1, "cursor": next_cursor}
+    assert second == pages[1]
+
+    with pytest.raises(ValueError, match="cursor must be a non-empty string"):
+        payments(**filters, cursor="")
+    assert len(calls) == 2
+
+
 def test_ws_unsubscribe_helper_mirrors() -> None:
     import deepx_sdk.ws_client as ws_mod
 
