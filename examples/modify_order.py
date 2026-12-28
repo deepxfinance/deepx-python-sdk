@@ -10,13 +10,10 @@ Key facts:
 
 - The new order is a FRESH order: every parameter is explicit (there is no
   "unspecified fields inherit old values" on-chain — that is frontend sugar).
-- Perp ``size`` is the replacement order's own quantity. It is independent
-  of the old order's filled amount and may be smaller than it.
-- Perp also accepts ``new_total_quantity`` (total size including the
-  already-filled part; equal means cancel-only, smaller is rejected locally).
-  It is computed from a fill snapshot read when signing, so fills before
-  execution can make an ordinary order's aggregate exceed the requested total;
-  the SDK emits a DeprecationWarning. Use ``size`` for ordinary orders.
+- For ordinary perpetual orders, use ``size`` for the replacement quantity.
+  It can be smaller than the old order's filled amount. The deprecated
+  ``new_total_quantity`` uses a snapshot taken before signing, so further
+  fills before execution can cause the combined quantity to exceed the total.
 - Costs 1 quota and uses a timestamp nonce, exactly like place/cancel.
 
 This file is **not** part of the test suite. Fill in the placeholders below,
@@ -101,9 +98,7 @@ def perp_modify_size_only() -> None:
         market_id=PERP_MARKET_ID, is_long=True, size=PERP_SIZE,
         price=PERP_PRICE, nonce_ms=NONCE_BASE + 2,
     )
-    # size does not depend on how much the old order already filled, so it
-    # may be smaller than the filled amount. new_total_quantity (total incl.
-    # filled) is deprecated for ordinary orders: it relies on a fill snapshot.
+    # Place a fresh 0.003 ETH regardless of earlier fills.
     res = chain.perp_market.modify_order(
         order_id=placed.order_id,
         market_id=PERP_MARKET_ID,

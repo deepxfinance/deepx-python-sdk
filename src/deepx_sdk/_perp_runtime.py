@@ -8,22 +8,15 @@ from typing import Any
 
 from ._errors import ValidationError
 
-_TOTAL_QUANTITY_SNAPSHOT_WARNING = (
-    "new_total_quantity uses the order's filled quantity read when the transaction "
-    "is signed. An ordinary order is replaced with that snapshot size, so fills "
-    "before execution can make the aggregate exceed the requested total; pass "
-    "size for the replacement order's own quantity instead. A strict aggregate "
-    "cap requires execution-time enforcement, which only parent conditional "
-    "orders get on-chain."
-)
-
 
 def _warn_total_quantity_snapshot() -> None:
-    # The submit path nests this adapter several frames deep inside the SDK;
-    # attribute the warning to the first frame outside it so callers see their
-    # own call site.
     warnings.warn(
-        _TOTAL_QUANTITY_SNAPSHOT_WARNING, DeprecationWarning,
+        "new_total_quantity is deprecated for ordinary perpetual orders. "
+        "The SDK subtracts fills observed before signing. Further fills before "
+        "execution can cause the combined quantity to exceed the requested total. "
+        "Pass size for the replacement quantity. A strict total cap requires "
+        "enforcement at execution.",
+        DeprecationWarning,
         skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)) + os.sep,),
     )
 

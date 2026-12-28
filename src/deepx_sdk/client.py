@@ -1090,16 +1090,17 @@ class PerpMarketClient(_EvmTransportClientMixin):
         The new order is a fresh order: all params are explicit. Pass exactly
         one of:
 
-        - ``size``: the replacement order's own quantity, independent of the
-          old order's filled amount (it may be smaller than it). Prefer it for
-          ordinary orders.
-        - ``new_total_quantity``: total incl. the filled part. The SDK reads the
-          filled quantity when signing and places the difference; equal degrades
-          to cancel-only, smaller is rejected. For an ordinary order that
-          snapshot cannot account for fills before execution, so the aggregate
-          can exceed the requested total (``DeprecationWarning``). Only parent
-          conditional orders enforce the total on-chain at execution; a strict
-          aggregate cap for ordinary orders requires execution-time enforcement.
+        - ``size`` specifies the replacement quantity. For ordinary orders it
+          can be smaller than the original order's filled amount.
+        - ``new_total_quantity`` includes fills observed before signing. An
+          equal total cancels without replacing. A smaller total raises
+          ``ValueError``. For ordinary replacements this option is deprecated
+          (``DeprecationWarning``). The SDK places the difference, so further
+          fills before execution can exceed the requested total even for a
+          price-only change. A strict cap requires execution-time enforcement.
+
+        Attached parents pass the requested total to the chain for accounting
+        at execution. Conditional children retain their own fill accounting.
         """
         resolved_market_id = self._client._resolve_perp_market_id(
             market_id=market_id,
