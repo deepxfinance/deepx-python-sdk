@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +40,14 @@ class _Runtime:
         return SimpleNamespace(value=self.record)
 
 
+def _snapshot_warnings(caught: list) -> list:
+    return [
+        warning for warning in caught
+        if issubclass(warning.category, DeprecationWarning)
+        and "new_total_quantity" in str(warning.message)
+    ]
+
+
 def test_attached_prices_are_adapted_only_for_the_new_metadata() -> None:
     params = {
         "params": {"size": 7, "take_profit": 110, "stop_loss": 90, "stp_mode": "None"}
@@ -64,17 +73,25 @@ def test_attached_prices_are_adapted_only_for_the_new_metadata() -> None:
     assert adapt_perp_call(_Runtime(conditional=True), "PerpMarket", "place_order", plain) == plain
 
 
-@pytest.mark.parametrize(("conditional", "kind", "reduce_only", "total", "encoded_size"), [
-    (False, None, False, 13, 7),
-    (True, None, False, None, 7),
-    (True, "Parent", False, None, 11),
-    (True, "Parent", False, 13, 13),
-    (True, "Entry", False, None, 11),
-    (True, "PositionTpSl", True, None, 17),
-])
+@pytest.mark.parametrize(
+    ("conditional", "kind", "reduce_only", "total", "encoded_size", "warns"),
+    [
+        (False, None, False, 13, 7, True),
+        (True, None, False, None, 7, False),
+        (True, None, False, 13, 7, True),
+        (True, "Parent", False, None, 11, False),
+        (True, "Parent", False, 13, 13, False),
+        (True, "Entry", False, None, 11, False),
+        (True, "Entry", False, 13, 11, False),
+        (True, "PositionTpSl", True, None, 17, False),
+    ],
+)
 def test_perp_modify_uses_the_correct_quantity(
-    conditional, kind, reduce_only, total, encoded_size,
+    conditional, kind, reduce_only, total, encoded_size, warns,
 ) -> None:
+    # Conditional replacements add the chain's fills back so the pallet's own
+    # deduction at execution does not subtract them twice; only a parent with a
+    # requested total is placed with the total itself.
     record = None if kind is None else {
         "kind": kind, "fills": {"size": 4}, "chain_fills": {"size": 10},
     }
@@ -88,7 +105,9 @@ def test_perp_modify_uses_the_correct_quantity(
     if total is not None:
         params["_perp_total_quantity"] = total
 
-    encoded = adapt_perp_call(substrate, "Subaccount", "modify_orders", params)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        encoded = adapt_perp_call(substrate, "Subaccount", "modify_orders", params)
 
     assert set(encoded) == {"ops"}
     assert encoded["ops"][0] == cancel
@@ -100,6 +119,76 @@ def test_perp_modify_uses_the_correct_quantity(
     expected = [("PerpMarket", "ConditionalOrders", [ADDR, ORDER_ID], "0x99")] if conditional else []
     assert substrate.queries == expected
     assert place["size"] == 7
+    # Only an ordinary order is placed from the signed fill snapshot.
+    snapshot_warnings = _snapshot_warnings(caught)
+    assert bool(snapshot_warnings) is warns
+    for warning in snapshot_warnings:
+        assert warning.filename == __file__
+
+
+def _encode_submitted_modify(substrate: _Runtime, submitted: dict, placed_order_id: int):
+    """Stand in for the submit chain: compose_call adapts the ops before signing."""
+    fields = {"op_results": [
+        [0, {"Ok": {"Perp": {"OrderCancelled": {"order_id": ORDER_ID}}}}],
+        [1, {"Ok": {"Perp": {"OrderPlaced": {"order_id": placed_order_id}}}}],
+    ]}
+
+    def submit(*, ops, perp_total_quantity, **_):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            submitted["encoded"] = adapt_perp_call(
+                substrate, "Subaccount", "modify_orders",
+                {"ops": ops, "_perp_total_quantity": perp_total_quantity},
+            )
+        submitted["warnings"] = _snapshot_warnings(caught)
+        return SimpleNamespace(
+            tx_hash="0xtx", extrinsic_hash="0xext", fields_json=json.dumps(fields),
+        )
+
+    return submit
+
+
+@pytest.mark.parametrize(("filled", "total", "encoded_size"), [
+    pytest.param(3, 8, 5, id="control"),
+    pytest.param(3, 10, 7, id="price_only"),
+])
+def test_modify_total_quantity_places_the_signed_snapshot(monkeypatch, filled, total, encoded_size) -> None:
+    # 10 placed and `filled` filled at signing: the SDK places total - filled.
+    # The conditional lookup finds no record, so the fills are never refreshed
+    # before execution; 2 more fills on the old order then leave that much more
+    # executable than requested.
+    substrate = _Runtime(conditional=True, record=None)
+    submitted: dict = {}
+    monkeypatch.setattr(_perp_market, "_submit_modify_orders", _encode_submitted_modify(substrate, submitted, 777))
+    monkeypatch.setattr(_perp_market, "order_info", lambda **_: SimpleNamespace(size_filled=filled))
+
+    result = _client().perp_market.modify_order(
+        market_id=3, order_id=ORDER_ID, is_long=True, price=1, new_total_quantity=total,
+    )
+
+    assert result.order_id == 777
+    encoded = submitted["encoded"]
+    assert set(encoded) == {"ops"}
+    assert encoded["ops"][1]["Place"]["Perp"]["size"] == encoded_size
+    assert substrate.queries == [("PerpMarket", "ConditionalOrders", [ADDR, ORDER_ID], "0x99")]
+    (warning,) = submitted["warnings"]
+    assert warning.filename == __file__
+    assert "size" in str(warning.message)
+
+
+def test_modify_size_is_independent_of_fills(monkeypatch) -> None:
+    substrate = _Runtime(conditional=True, record=None)
+    submitted: dict = {}
+    monkeypatch.setattr(_perp_market, "_submit_modify_orders", _encode_submitted_modify(substrate, submitted, 777))
+    monkeypatch.setattr(_perp_market, "order_info", lambda **_: pytest.fail("size must not read fills"))
+
+    result = _client().perp_market.modify_order(
+        market_id=3, order_id=ORDER_ID, is_long=True, price=1, size=2,
+    )
+
+    assert result.order_id == 777
+    assert submitted["encoded"]["ops"][1]["Place"]["Perp"]["size"] == 2
+    assert submitted["warnings"] == []
 
 
 @pytest.mark.parametrize(("conditional", "unsupported"), [

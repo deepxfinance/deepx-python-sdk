@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -84,3 +85,48 @@ def test_attached_tp_sl_round_trips_real_scale_metadata(
                 "execution": {"Market": None},
             }
         assert params[field] == expected
+
+
+@pytest.mark.parametrize("kind", [None, "Parent"], ids=["ordinary", "parent"])
+def test_modify_total_quantity_encodes_snapshot_or_total(runtime, monkeypatch, kind):
+    upgraded, substrate = runtime
+    monkeypatch.setattr(substrate, "init_runtime", lambda **_: None)
+    monkeypatch.setattr(substrate, "rpc_request", lambda *_: pytest.fail("Unexpected RPC request"))
+    queries = []
+
+    def query(module, storage, params, *, block_hash):
+        assert upgraded and (module, storage) == ("PerpMarket", "ConditionalOrders")
+        queries.append(module)
+        record = None if kind is None else {"kind": kind, "fills": {"size": 5_000_000}}
+        return SimpleNamespace(value=record)
+
+    monkeypatch.setattr(substrate, "query", query)
+    # 5_000_000 filled at signing: the replacement was built from total - filled.
+    place = _perp_place_params(
+        subaccount=SUBACCOUNT, market_id=1, is_long=True, size=SIZE - 5_000_000,
+        price=50_000_000, order_type=0, slippage=None, take_profit=None,
+        stop_loss=None, reduce_only=False, post_only=0, cloid=None,
+    )
+    cancel = _perp_cancel_params(subaccount=SUBACCOUNT, market_id=1, order_id=111, fast_cancel=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        call = substrate.compose_call("Subaccount", "modify_orders", {
+            "ops": [{"Cancel": {"Perp": cancel["params"]}}, {"Place": {"Perp": place}}],
+            "_perp_total_quantity": SIZE,
+        })
+
+    decoder = substrate.runtime_config.create_scale_object(
+        "Call", data=ScaleBytes(call.data.to_hex()), metadata=substrate.metadata,
+    )
+    args = {arg["name"]: arg["value"] for arg in decoder.decode()["call_args"]}
+    # Only an upgraded runtime's parent conditional order takes the total; every
+    # other replacement keeps the signed snapshot.
+    parent = upgraded and kind == "Parent"
+    assert args["ops"][1]["Place"]["Perp"]["size"] == (SIZE if parent else SIZE - 5_000_000)
+    snapshot_warnings = [
+        warning for warning in caught if issubclass(warning.category, DeprecationWarning)
+    ]
+    assert bool(snapshot_warnings) is not parent
+    for warning in snapshot_warnings:
+        assert warning.filename == __file__
+    assert queries == (["PerpMarket"] if upgraded else [])

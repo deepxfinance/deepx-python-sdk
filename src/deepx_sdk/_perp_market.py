@@ -347,10 +347,15 @@ def modify_perp_order(
     # Atomic cancel+place via Subaccount.modify_orders (transactional): the old
     # order stays untouched if the new one fails admission. Exactly one of
     # `size` / `new_total_quantity` is required:
-    # - size: explicit remaining size of the new order (chain semantics).
+    # - size: the replacement order's own quantity, independent of the old
+    #   order's fills (chain semantics).
     # - new_total_quantity: product semantics — total including the filled part;
     #   the new size is new_total_quantity - filled. == filled degrades to a
-    #   plain cancel; < filled is rejected.
+    #   plain cancel; < filled is rejected. `filled` is a snapshot read at
+    #   signing: an ordinary order is placed with the snapshot size, so fills
+    #   before execution can exceed the total (the runtime adapter emits a
+    #   DeprecationWarning). Only parent conditional orders enforce the total
+    #   on-chain at execution.
     if (size is None) == (new_total_quantity is None):
         raise ValueError("exactly one of size / new_total_quantity is required")
     if new_total_quantity is not None:

@@ -10,10 +10,13 @@ Key facts:
 
 - The new order is a FRESH order: every parameter is explicit (there is no
   "unspecified fields inherit old values" on-chain — that is frontend sugar).
-- Perp supports the product-level ``new_total_quantity`` semantic: the total
-  size including the already-filled part. The SDK reads the order's filled
-  amount and places ``new_total_quantity - filled``; equal means cancel-only,
-  smaller is rejected locally.
+- Perp ``size`` is the replacement order's own quantity. It is independent
+  of the old order's filled amount and may be smaller than it.
+- Perp also accepts ``new_total_quantity`` (total size including the
+  already-filled part; equal means cancel-only, smaller is rejected locally).
+  It is computed from a fill snapshot read when signing, so fills before
+  execution can make an ordinary order's aggregate exceed the requested total;
+  the SDK emits a DeprecationWarning. Use ``size`` for ordinary orders.
 - Costs 1 quota and uses a timestamp nonce, exactly like place/cancel.
 
 This file is **not** part of the test suite. Fill in the placeholders below,
@@ -90,26 +93,26 @@ def perp_modify_price_and_size() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. Perp: new_total_quantity semantics (total incl. filled)
+# 4. Perp: size is the replacement order's own quantity
 # ---------------------------------------------------------------------------
 
-def perp_modify_total_quantity() -> None:
+def perp_modify_size_only() -> None:
     placed = chain.perp_market.place_perp_order_limit(
         market_id=PERP_MARKET_ID, is_long=True, size=PERP_SIZE,
         price=PERP_PRICE, nonce_ms=NONCE_BASE + 2,
     )
-    # Nothing filled yet, so new_total_quantity == the new size here. With a
-    # partially filled order the SDK places (new_total - filled); passing a
-    # value equal to the filled amount cancels without placing a new order.
+    # size does not depend on how much the old order already filled, so it
+    # may be smaller than the filled amount. new_total_quantity (total incl.
+    # filled) is deprecated for ordinary orders: it relies on a fill snapshot.
     res = chain.perp_market.modify_order(
         order_id=placed.order_id,
         market_id=PERP_MARKET_ID,
         is_long=True,
         price=PERP_PRICE,
-        new_total_quantity=PERP_SIZE * 3,
+        size=PERP_SIZE * 3,
         nonce_ms=NONCE_BASE + 3,
     )
-    print(f"  modified to total 0.003 ETH: new oid={res.order_id}")
+    print(f"  modified to 0.003 ETH remaining: new oid={res.order_id}")
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +157,7 @@ def modify_missing_order() -> None:
 def main() -> None:
     for label, fn in [
         ("Perp modify price+size", perp_modify_price_and_size),
-        ("Perp new_total_quantity", perp_modify_total_quantity),
+        ("Perp modify size", perp_modify_size_only),
         ("Spot modify price", spot_modify_price),
         ("Modify missing order", modify_missing_order),
     ]:

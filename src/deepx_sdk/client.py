@@ -1087,10 +1087,19 @@ class PerpMarketClient(_EvmTransportClientMixin):
     ) -> ModifyOrderResult:
         """Atomically cancel ``order_id`` and place a new order (single tx).
 
-        The new order is a fresh order: all params are explicit. Pass either
-        ``size`` (remaining size of the new order) or ``new_total_quantity``
-        (total incl. the filled part; degrades to cancel-only when equal to
-        the filled amount, rejected when smaller).
+        The new order is a fresh order: all params are explicit. Pass exactly
+        one of:
+
+        - ``size``: the replacement order's own quantity, independent of the
+          old order's filled amount (it may be smaller than it). Prefer it for
+          ordinary orders.
+        - ``new_total_quantity``: total incl. the filled part. The SDK reads the
+          filled quantity when signing and places the difference; equal degrades
+          to cancel-only, smaller is rejected. For an ordinary order that
+          snapshot cannot account for fills before execution, so the aggregate
+          can exceed the requested total (``DeprecationWarning``). Only parent
+          conditional orders enforce the total on-chain at execution; a strict
+          aggregate cap for ordinary orders requires execution-time enforcement.
         """
         resolved_market_id = self._client._resolve_perp_market_id(
             market_id=market_id,

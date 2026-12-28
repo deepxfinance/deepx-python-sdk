@@ -2,9 +2,30 @@
 
 from __future__ import annotations
 
+import os
+import warnings
 from typing import Any
 
 from ._errors import ValidationError
+
+_TOTAL_QUANTITY_SNAPSHOT_WARNING = (
+    "new_total_quantity uses the order's filled quantity read when the transaction "
+    "is signed. An ordinary order is replaced with that snapshot size, so fills "
+    "before execution can make the aggregate exceed the requested total; pass "
+    "size for the replacement order's own quantity instead. A strict aggregate "
+    "cap requires execution-time enforcement, which only parent conditional "
+    "orders get on-chain."
+)
+
+
+def _warn_total_quantity_snapshot() -> None:
+    # The submit path nests this adapter several frames deep inside the SDK;
+    # attribute the warning to the first frame outside it so callers see their
+    # own call site.
+    warnings.warn(
+        _TOTAL_QUANTITY_SNAPSHOT_WARNING, DeprecationWarning,
+        skip_file_prefixes=(os.path.dirname(os.path.abspath(__file__)) + os.sep,),
+    )
 
 
 def adapt_perp_call(
@@ -33,6 +54,9 @@ def adapt_perp_call(
         params = {key: value for key, value in params.items() if key != "_perp_total_quantity"}
         if _uses_attached_configs(substrate, calls):
             return _adapt_modify_orders(substrate, params, total_quantity)
+        if total_quantity is not None:
+            # Without conditional orders every replacement uses the signed snapshot.
+            _warn_total_quantity_snapshot()
     return params
 
 
@@ -89,5 +113,9 @@ def _adapt_modify_orders(substrate: Any, params: dict, total_quantity: int | Non
             )
             size = place["size"] + record[fills]["size"]
         place = {**place, "size": size}
+    elif total_quantity is not None:
+        # Ordinary orders are placed with the snapshot size; the chain does not
+        # enforce the requested total at execution.
+        _warn_total_quantity_snapshot()
 
     return {**params, "ops": [ops[0], {"Place": {"Perp": _encode_attached_configs(place)}}]}

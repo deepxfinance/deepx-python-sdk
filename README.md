@@ -725,7 +725,7 @@ print(res.order_id, res.tx_hash)
 
 `chain.perp_market.cancel_order` confirms successful dispatch and returns the requested `order_id`, including for pending conditional orders on runtimes that support them. Pass `fast_cancel=True` for higher priority and inclusion-only confirmation. The REST submission method also accepts this flag.
 
-`modify_order` atomically cancels an open order and places a new one in a single extrinsic (`Subaccount.modify_orders`, transactional — the old order survives if the new one fails any PlaceOrder check). The new order is a fresh order, so all parameters are explicit; success returns a NEW `order_id` (`res.canceled_order_id` is the old one). Perp additionally supports `new_total_quantity` (total size including the filled part: SDK places `new_total - filled`; equal → cancel-only; smaller → local `ValueError`):
+`modify_order` atomically cancels an open order and places a new one in a single extrinsic (`Subaccount.modify_orders`, transactional — the old order survives if the new one fails any PlaceOrder check). The new order is a fresh order, so all parameters are explicit; success returns a NEW `order_id` (`res.canceled_order_id` is the old one). For perp orders, `size` is the replacement order's own quantity: it is independent of the old order's filled amount and may be smaller than it. Perp additionally accepts `new_total_quantity` instead of `size` (total size including the filled part: SDK places `new_total - filled`; equal → cancel-only; smaller → local `ValueError`):
 
 ```python
 res = chain.perp_market.modify_order(
@@ -739,6 +739,8 @@ res = chain.spot_market.modify_order(
     quote_amount=1_400_000, base_amount=10**15,
 )
 ```
+
+`new_total_quantity` is computed from a fill snapshot read when the transaction is signed. For an ordinary order the replacement is placed with that snapshot size, so fills before execution can make the aggregate exceed the requested total (the SDK emits a `DeprecationWarning`); use `size` instead. Only parent conditional orders enforce the total on-chain at execution. A strict aggregate cap for ordinary orders requires execution-time enforcement.
 
 A runnable version is in [`examples/modify_order.py`](examples/modify_order.py).
 
@@ -770,7 +772,7 @@ res = chain.perp_market.close_position_market(
 print(res.order_id, res.tx_hash)
 ```
 
-On runtimes with conditional orders, numeric `take_profit` and `stop_loss` parameters on perp orders use the mark price as the trigger source, the order size as the partial quantity, and market execution. Attachments require a market or GTC limit order with reduce-only and post-only disabled. The runtime migration retires legacy attached and position TP/SL. Use `active_conditional_orders(market_id=...)` or `active_position_tp_sl(market_id=...)` to list active IDs. Legacy TP/SL fields on EVM order and position views return zero.
+On runtimes with conditional orders, numeric `take_profit` and `stop_loss` parameters on perp orders use the mark price as the trigger source, the order size as the partial quantity, and market execution. Attachments require a market or GTC limit order with reduce-only and post-only disabled. The runtime migration retires legacy attached and position TP/SL. Use `active_conditional_orders(market_id=...)` or `active_position_tp_sl(market_id=...)` to list active IDs. Legacy TP/SL fields on EVM order and position views return zero. `modify_order(new_total_quantity=...)` on a parent conditional order is enforced at execution instead of using the signed fill snapshot; other orders emit a `DeprecationWarning` (see [`modify_order`](#perp-market-orders)).
 
 Use `update_tp_sl` to create position conditions and cancel selected IDs in an atomic batch of up to 128 actions. For example, replace an existing take-profit condition by supplying its ID and the new trigger price:
 
