@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gzip
+import linecache
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 from scalecodec.base import ScaleBytes
 
+from _public_test_keys import PUBLIC_TEST_PRIVATE_KEY
+from deepx_sdk import ChainClient, _native_py, _perp_market
 from deepx_sdk._perp_market import _perp_cancel_params, _perp_place_params
 from deepx_sdk._vendor_substrate import SubstrateInterface
 
@@ -87,46 +90,104 @@ def test_attached_tp_sl_round_trips_real_scale_metadata(
         assert params[field] == expected
 
 
-@pytest.mark.parametrize("kind", [None, "Parent"], ids=["ordinary", "parent"])
-def test_modify_total_quantity_encodes_snapshot_or_total(runtime, monkeypatch, kind):
+@pytest.mark.parametrize("quantity,extra_fill,encoded_size,aggregate", [
+    pytest.param({"new_total_quantity": 8}, 0, 5, 8, id="control"),
+    pytest.param({"new_total_quantity": 8}, 2, 5, 10, id="intervening-fill"),
+    pytest.param({"new_total_quantity": 10}, 2, 7, 12, id="price-only"),
+    pytest.param({"size": 2}, 2, 2, 7, id="size-below-filled"),
+])
+def test_ordinary_amend_signed_quantity(
+    runtime, monkeypatch, quantity, extra_fill, encoded_size, aggregate,
+):
+    upgraded, substrate = runtime
+    monkeypatch.setattr(substrate, "init_runtime", lambda **_: None)
+    monkeypatch.setattr(substrate, "runtime_version", 230 if upgraded else 380)
+    monkeypatch.setattr(substrate, "transaction_version", 1)
+    monkeypatch.setattr(substrate, "get_block_hash", lambda _: substrate.block_hash)
+    monkeypatch.setattr(substrate, "rpc_request", lambda *_: pytest.fail("Unexpected RPC request"))
+    monkeypatch.setattr(substrate, "query", lambda *args, **kwargs: SimpleNamespace(value=None))
+    monkeypatch.setattr(_native_py, "_create_substrate", lambda *args, **kwargs: substrate)
+
+    old = SimpleNamespace(size_filled=3)
+
+    def order_info(**kwargs):
+        assert "new_total_quantity" in quantity, "size must not read fills"
+        return old
+
+    def submit(node, extrinsic, **kwargs):
+        # Simulate fills on the original order after the replacement is signed.
+        old.size_filled += extra_fill
+        decoded = node.runtime_config.create_scale_object(
+            "Extrinsic", data=ScaleBytes(extrinsic.data.to_hex()), metadata=extrinsic.metadata,
+        ).decode()
+        args = {arg["name"]: arg["value"] for arg in decoded["call"]["call_args"]}
+        place = args["ops"][1]["Place"]["Perp"]
+        assert place["price"] == 101
+        assert place["size"] == encoded_size
+        assert old.size_filled + place["size"] == aggregate
+        return SimpleNamespace(is_success=True, triggered_events=[{
+            "module_id": "Subaccount", "event_id": "BatchOps",
+            "attributes": {"op_results": [
+                [0, {"Ok": {"Perp": {"OrderCancelled": {"order_id": 111}}}}],
+                [1, {"Ok": {"Perp": {"OrderPlaced": {"order_id": 222}}}}],
+            ]},
+        }])
+
+    monkeypatch.setattr(_perp_market, "order_info", order_info)
+    monkeypatch.setattr(_native_py, "_submit_extrinsic_with_timeout", submit)
+    client = ChainClient(
+        substrate_ws="wss://unused.invalid", evm_rpc_url="https://unused.invalid",
+        private_key=PUBLIC_TEST_PRIVATE_KEY, subaccount=SUBACCOUNT,
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = client.perp_market.modify_order(
+            order_id=111, market_id=1, is_long=True, price=101, nonce_ms=123, **quantity,
+        )
+
+    assert result.order_id == 222
+    notices = [w for w in caught if "new_total_quantity" in str(w.message)]
+    if "new_total_quantity" in quantity:
+        (notice,) = notices
+        assert notice.category is DeprecationWarning
+        assert notice.filename == __file__
+        assert "client.perp_market.modify_order(" in linecache.getline(__file__, notice.lineno)
+        assert "exceed" in str(notice.message) and "size" in str(notice.message)
+    else:
+        assert not notices
+
+
+def test_attached_parent_encodes_requested_total(runtime, monkeypatch):
     upgraded, substrate = runtime
     monkeypatch.setattr(substrate, "init_runtime", lambda **_: None)
     monkeypatch.setattr(substrate, "rpc_request", lambda *_: pytest.fail("Unexpected RPC request"))
-    queries = []
 
     def query(module, storage, params, *, block_hash):
         assert upgraded and (module, storage) == ("PerpMarket", "ConditionalOrders")
-        queries.append(module)
-        record = None if kind is None else {"kind": kind, "fills": {"size": 5_000_000}}
-        return SimpleNamespace(value=record)
+        return SimpleNamespace(value={"kind": "Parent", "fills": {"size": 4}})
 
     monkeypatch.setattr(substrate, "query", query)
-    # 5_000_000 filled at signing: the replacement was built from total - filled.
+    # With 3 filled at the initial read, the precomputed size is 5. The
+    # attached parent must still encode 8 even if a fourth unit has filled.
     place = _perp_place_params(
-        subaccount=SUBACCOUNT, market_id=1, is_long=True, size=SIZE - 5_000_000,
-        price=50_000_000, order_type=0, slippage=None, take_profit=None,
-        stop_loss=None, reduce_only=False, post_only=0, cloid=None,
+        subaccount=SUBACCOUNT, market_id=1, is_long=True, size=5, price=50_000_000,
+        order_type=0, slippage=None, take_profit=TP, stop_loss=None,
+        reduce_only=False, post_only=0, cloid=None,
     )
     cancel = _perp_cancel_params(subaccount=SUBACCOUNT, market_id=1, order_id=111, fast_cancel=False)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         call = substrate.compose_call("Subaccount", "modify_orders", {
             "ops": [{"Cancel": {"Perp": cancel["params"]}}, {"Place": {"Perp": place}}],
-            "_perp_total_quantity": SIZE,
+            "_perp_total_quantity": 8,
         })
 
     decoder = substrate.runtime_config.create_scale_object(
         "Call", data=ScaleBytes(call.data.to_hex()), metadata=substrate.metadata,
     )
     args = {arg["name"]: arg["value"] for arg in decoder.decode()["call_args"]}
-    # Only an upgraded runtime's parent conditional order takes the total; every
-    # other replacement keeps the signed snapshot.
-    parent = upgraded and kind == "Parent"
-    assert args["ops"][1]["Place"]["Perp"]["size"] == (SIZE if parent else SIZE - 5_000_000)
-    snapshot_warnings = [
-        warning for warning in caught if issubclass(warning.category, DeprecationWarning)
-    ]
-    assert bool(snapshot_warnings) is not parent
-    for warning in snapshot_warnings:
-        assert warning.filename == __file__
-    assert queries == (["PerpMarket"] if upgraded else [])
+    replacement = args["ops"][1]["Place"]["Perp"]
+    assert replacement["size"] == (8 if upgraded else 5)
+    if upgraded:
+        assert replacement["take_profit"]["quantity"] == {"Partial": 8}
+    assert len([w for w in caught if "new_total_quantity" in str(w.message)]) == (0 if upgraded else 1)
